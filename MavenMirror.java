@@ -112,6 +112,14 @@ public class MavenMirror implements Runnable {
   @Option(names="--force-remote-hashes", description="Always try to download hash sidecars; override GitHub-Packages auto-skip.")
   boolean forceRemoteHashes = false;
 
+  @Option(names="--fast",
+      description="Trust existing local files: skip hash sidecar fetch/compute and .asc fetch when the main file already exists. Still discovers new versions. Default: false.")
+  boolean fast = false;
+
+  @Option(names="--check-access",
+      description="Probe each repo/coordinate with a quick HEAD on maven-metadata.xml to verify credentials and access, then exit. Exits non-zero if any probe is denied (401/403) or errors out.")
+  boolean checkAccess = false;
+
   // ===== internals =====
   HttpClient http;
   Credentials creds;
@@ -144,6 +152,13 @@ public class MavenMirror implements Runnable {
           .build();
 
       if (verbose) System.out.println("Global repo base: " + repoBase);
+      if (fast) System.out.println("[FAST] Trusting existing local files; skipping sidecar fetch/compute for present artifacts.");
+
+      if (checkAccess) {
+        int failures = checkAccessForCoordinates(coordinates);
+        System.exit(failures == 0 ? 0 : 2);
+        return;
+      }
 
       List<DownloadTask> allTasks = new ArrayList<>();
       List<Path> allMainFilesTouchedOrExisting = new ArrayList<>();
@@ -178,9 +193,11 @@ public class MavenMirror implements Runnable {
       }
       System.out.printf("Downloads finished. OK=%d, Failed=%d (skipped missing optional files are not counted as failures).%n", ok, failed);
 
-      if (computeMissingHashes) {
+      if (computeMissingHashes && !fast) {
         int created = computeMissingHashesFor(allMainFilesTouchedOrExisting, hashExts, verbose);
         System.out.printf("Checksum generation: created %d missing sidecar(s).%n", created);
+      } else if (fast && verbose) {
+        System.out.println("[FAST] Skipping local checksum generation pass.");
       }
 
       System.out.println("Done.");
@@ -218,7 +235,7 @@ public class MavenMirror implements Runnable {
       if (verbose) System.out.println("  Fetched fresh GA metadata.");
     }
     mainFilesSeen.add(gaMetaPath);
-    addHashSidecars(tasks, gaMetaUrl.toString(), gaMetaPath, skipRemoteHashes);
+    if (!fast) addHashSidecars(tasks, gaMetaUrl.toString(), gaMetaPath, skipRemoteHashes);
 
     // Parse versions
     List<String> allVersions = parseVersions(gaMeta);
@@ -272,7 +289,7 @@ public class MavenMirror implements Runnable {
 
         if (vMeta != null) {
           mainFilesSeen.add(vMetaPath);
-          addHashSidecars(tasks, vMetaUrl.toString(), vMetaPath, skipRemoteHashes);
+          if (!fast) addHashSidecars(tasks, vMetaUrl.toString(), vMetaPath, skipRemoteHashes);
 
           List<SnapshotEntry> snapsEntries = parseSnapshotEntries(vMeta);
           if (verbose) System.out.printf("    %s -> snapshot files: %d%n", v, snapsEntries.size());
@@ -284,7 +301,7 @@ public class MavenMirror implements Runnable {
 
             mainFilesSeen.add(out);
             if (!refresh && Files.exists(out)) {
-              addHashSidecars(tasks, remote, out, skipRemoteHashes);
+              if (!fast) addHashSidecars(tasks, remote, out, skipRemoteHashes);
             } else {
               tasks.add(new DownloadTask(URI.create(remote), out));
               addHashSidecars(tasks, remote, out, skipRemoteHashes);
@@ -292,7 +309,7 @@ public class MavenMirror implements Runnable {
                 Path asc = out.getParent().resolve(fileName + ".asc");
                 String remoteAsc = remote + ".asc";
                 if (!refresh && Files.exists(asc)) {
-                  addHashSidecars(tasks, remoteAsc, asc, skipRemoteHashes);
+                  if (!fast) addHashSidecars(tasks, remoteAsc, asc, skipRemoteHashes);
                 } else {
                   tasks.add(new DownloadTask(URI.create(remoteAsc), asc, true));
                   addHashSidecars(tasks, remoteAsc, asc, skipRemoteHashes);
@@ -307,7 +324,7 @@ public class MavenMirror implements Runnable {
           String remotePom = u(base, gaPath, v, pomName).toString();
           mainFilesSeen.add(pomOut);
           if (!refresh && Files.exists(pomOut)) {
-            addHashSidecars(tasks, remotePom, pomOut, skipRemoteHashes);
+            if (!fast) addHashSidecars(tasks, remotePom, pomOut, skipRemoteHashes);
           } else {
             tasks.add(new DownloadTask(URI.create(remotePom), pomOut, true));
             addHashSidecars(tasks, remotePom, pomOut, skipRemoteHashes);
@@ -316,7 +333,7 @@ public class MavenMirror implements Runnable {
             Path asc = pomOut.getParent().resolve(pomName + ".asc");
             String remoteAsc = remotePom + ".asc";
             if (!refresh && Files.exists(asc)) {
-              addHashSidecars(tasks, remoteAsc, asc, skipRemoteHashes);
+              if (!fast) addHashSidecars(tasks, remoteAsc, asc, skipRemoteHashes);
             } else {
               tasks.add(new DownloadTask(URI.create(remoteAsc), asc, true));
               addHashSidecars(tasks, remoteAsc, asc, skipRemoteHashes);
@@ -332,7 +349,7 @@ public class MavenMirror implements Runnable {
           String remote = u(base, gaPath, v, baseName).toString();
           mainFilesSeen.add(out);
           if (!refresh && Files.exists(out)) {
-            addHashSidecars(tasks, remote, out, skipRemoteHashes);
+            if (!fast) addHashSidecars(tasks, remote, out, skipRemoteHashes);
           } else {
             tasks.add(new DownloadTask(URI.create(remote), out));
             addHashSidecars(tasks, remote, out, skipRemoteHashes);
@@ -342,7 +359,7 @@ public class MavenMirror implements Runnable {
             Path asc = out.getParent().resolve(baseName + ".asc");
             String remoteAsc = remote + ".asc";
             if (!refresh && Files.exists(asc)) {
-              addHashSidecars(tasks, remoteAsc, asc, skipRemoteHashes);
+              if (!fast) addHashSidecars(tasks, remoteAsc, asc, skipRemoteHashes);
             } else {
               tasks.add(new DownloadTask(URI.create(remoteAsc), asc, true));
               addHashSidecars(tasks, remoteAsc, asc, skipRemoteHashes);
@@ -355,7 +372,7 @@ public class MavenMirror implements Runnable {
             String remote2 = u(base, gaPath, v, name).toString();
             mainFilesSeen.add(out2);
             if (!refresh && Files.exists(out2)) {
-              addHashSidecars(tasks, remote2, out2, skipRemoteHashes);
+              if (!fast) addHashSidecars(tasks, remote2, out2, skipRemoteHashes);
             } else {
               tasks.add(new DownloadTask(URI.create(remote2), out2, true));
               addHashSidecars(tasks, remote2, out2, skipRemoteHashes);
@@ -364,7 +381,7 @@ public class MavenMirror implements Runnable {
               Path asc2 = out2.getParent().resolve(name + ".asc");
               String remoteAsc2 = remote2 + ".asc";
               if (!refresh && Files.exists(asc2)) {
-                addHashSidecars(tasks, remoteAsc2, asc2, skipRemoteHashes);
+                if (!fast) addHashSidecars(tasks, remoteAsc2, asc2, skipRemoteHashes);
               } else {
                 tasks.add(new DownloadTask(URI.create(remoteAsc2), asc2, true));
                 addHashSidecars(tasks, remoteAsc2, asc2, skipRemoteHashes);
@@ -605,6 +622,80 @@ public class MavenMirror implements Runnable {
       if (!refresh && Files.exists(hOut)) continue;
       tasks.add(new DownloadTask(URI.create(remoteFileUrl + "." + h), hOut, true));
     }
+  }
+
+  // -------- Access check --------
+
+  enum AccessStatus { OK, MISSING, DENIED, ERROR }
+  record AccessResult(Coord coord, URI uri, AccessStatus status, int code, String message) {}
+
+  int checkAccessForCoordinates(List<Coord> coordinates) {
+    System.out.printf("Access check: probing %d coordinate(s) with %s...%n",
+        coordinates.size(), creds != null ? "credentials" : "no credentials");
+
+    ExecutorService pool = Executors.newFixedThreadPool(parallel);
+    List<Future<AccessResult>> futures = new ArrayList<>();
+    for (Coord c : coordinates) {
+      String gaPath = c.groupId.replace('.', '/') + "/" + c.artifactId;
+      URI uri = u(c.base, gaPath, "maven-metadata.xml");
+      futures.add(pool.submit(() -> probeAccess(c, uri)));
+    }
+    pool.shutdown();
+    try { pool.awaitTermination(10, TimeUnit.MINUTES); }
+    catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+
+    int ok = 0, missing = 0, denied = 0, errors = 0;
+    for (Future<AccessResult> f : futures) {
+      AccessResult r;
+      try { r = f.get(); }
+      catch (Exception e) { errors++; System.err.println("ERROR: " + e.getMessage()); continue; }
+      switch (r.status) {
+        case OK -> {
+          ok++;
+          System.out.printf("  OK     [%d] %s:%s @ %s%n", r.code, r.coord.groupId, r.coord.artifactId, r.coord.base);
+        }
+        case MISSING -> {
+          missing++;
+          System.out.printf("  MISS   [%d] %s:%s @ %s (auth ok, no metadata)%n",
+              r.code, r.coord.groupId, r.coord.artifactId, r.coord.base);
+        }
+        case DENIED -> {
+          denied++;
+          System.err.printf("  DENY   [%d] %s:%s @ %s%n", r.code, r.coord.groupId, r.coord.artifactId, r.coord.base);
+        }
+        case ERROR -> {
+          errors++;
+          System.err.printf("  ERROR  %s:%s @ %s : %s%n",
+              r.coord.groupId, r.coord.artifactId, r.coord.base, r.message);
+        }
+      }
+    }
+    System.out.printf("Access check summary: OK=%d, MISSING=%d, DENIED=%d, ERROR=%d (total=%d)%n",
+        ok, missing, denied, errors, coordinates.size());
+    return denied + errors;
+  }
+
+  AccessResult probeAccess(Coord c, URI uri) {
+    try {
+      int sc = sendProbe(uri, "HEAD");
+      if (sc == 405 || sc == 501) sc = sendProbe(uri, "GET");
+      if (sc == 200 || sc == 304) return new AccessResult(c, uri, AccessStatus.OK, sc, null);
+      if (sc == 404) return new AccessResult(c, uri, AccessStatus.MISSING, sc, null);
+      if (sc == 401 || sc == 403) return new AccessResult(c, uri, AccessStatus.DENIED, sc, null);
+      return new AccessResult(c, uri, AccessStatus.ERROR, sc, "HTTP " + sc);
+    } catch (Exception e) {
+      return new AccessResult(c, uri, AccessStatus.ERROR, -1, e.getClass().getSimpleName() + ": " + e.getMessage());
+    }
+  }
+
+  int sendProbe(URI uri, String method) throws IOException, InterruptedException {
+    HttpRequest.Builder b = HttpRequest.newBuilder(uri)
+        .timeout(Duration.ofSeconds(timeoutSec))
+        .header("Accept", "*/*")
+        .method(method, HttpRequest.BodyPublishers.noBody());
+    if (creds != null) b.header("Authorization", "Basic " + base64(creds.user + ":" + creds.token));
+    HttpResponse<Void> resp = http.send(b.build(), BodyHandlers.discarding());
+    return resp.statusCode();
   }
 
   byte[] fetchBytes(URI uri, boolean warnOn404) throws Exception {
